@@ -264,6 +264,26 @@ def test_a_host_may_change_the_atlas_before_it_reaches_the_faces(
     assert layout.chart_count == 2 and layout.unmapped == 0
 
 
+def test_a_host_change_that_fails_keeps_xatlass_own_atlas(
+    fake_xatlas, quad_grid, monkeypatch
+) -> None:
+    """The host's change never costs the unwrap: a second packing that fails
+    leaves the faces on xatlas's first atlas."""
+    vertices, faces = quad_grid
+
+    def refuses_to_pack_again(positions, indices, uvs=None):
+        if uvs is not None:
+            raise RuntimeError("xatlas: no room")
+        return split_along_a_grid_line(positions, indices)
+
+    fake_xatlas(split_along_a_grid_line)
+    plain = uv.unwrap(vertices, faces)
+    fake_xatlas(refuses_to_pack_again)
+    monkeypatch.setattr(uv, "ATLAS_REFINE", lambda p, v, t, c: (v, t, c * 2.0))
+    layout = uv.unwrap(vertices, faces)
+    assert np.array_equal(layout.uv, plain.uv) and np.array_equal(layout.faces, plain.faces)
+
+
 def test_a_host_that_changes_nothing_costs_no_second_packing(
     fake_xatlas, quad_grid, monkeypatch
 ) -> None:

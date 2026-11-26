@@ -548,6 +548,7 @@ export class Panel {
     _bindUv(on, call) {
         on(this.el.uvZone, 'pointerdown', () => call('onSurfaceChange', 'uv'));
         on(this.el.uvLeniency, 'input', () => {
+            this._uvMoved = true;
             clearTimeout(this._uvTimer);
             this._uvTimer = setTimeout(
                 () => call('onUvChange', this.uvLeniency()),
@@ -926,6 +927,17 @@ export class Panel {
             const span = Number(this.el.uvLeniency.max) || 100;
             this.el.uvLeniency.value = String(Math.round(layout.leniency * span));
         }
+    }
+
+    /**
+     * The session's leniency, as the status reports it: where the slider stands
+     * until the artist moves it.  A host may start its sessions elsewhere than
+     * the slider's own default, and the first layout is cut at the slider's.
+     */
+    showLeniency(leniency) {
+        if (this._uvMoved || this.el.uvLeniency === document.activeElement) return;
+        const span = Number(this.el.uvLeniency.max) || 100;
+        this.el.uvLeniency.value = String(Math.round(Number(leniency) * span));
     }
 
     /**

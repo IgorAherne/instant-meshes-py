@@ -1200,6 +1200,7 @@ class App {
         this._solving = running;
         if (header.ready !== undefined) this.panel.setReady(Boolean(header.ready));
         if (header.uv !== undefined) this.panel.setUvAvailable(Boolean(header.uv));
+        if (header.uv_leniency !== undefined) this.panel.showLeniency(header.uv_leniency);
         /* How many map buttons the imported file has. Zero for every format
            that carries no materials, which is when the row is not there. */
         if (header.textures !== undefined) this._syncTextures(header.textures);

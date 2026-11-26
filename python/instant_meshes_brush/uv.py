@@ -25,6 +25,7 @@ of offering one that cannot work.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence, Tuple
@@ -68,8 +69,10 @@ DEFAULT_LENIENCY = 0.5
 #: xatlas's own.  Called with the vertex positions and xatlas's answer --
 #: ``(positions, vmapping, triangles, coordinates)`` -- it returns those three
 #: changed, the triangles in their order, or None when it changes nothing; the
-#: atlas is then packed again by xatlas from the new coordinates.  Spellcast3D
-#: joins the small islands onto their neighbours here.
+#: atlas is then packed again by xatlas from the new coordinates.  Hand them back
+#: in large units (thousands across): packing from given coordinates, xatlas
+#: charts anew any face whose UV area is under FLT_EPSILON.  Spellcast3D joins
+#: the small islands onto their neighbours here.
 ATLAS_REFINE: Optional[
     Callable[..., Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]]
 ] = None
@@ -443,26 +446,33 @@ def _refined(
 ) -> Optional[Tuple[Any, Tuple[np.ndarray, np.ndarray, np.ndarray]]]:
     """The host's atlas (:data:`ATLAS_REFINE`), packed again by xatlas from its
     coordinates: ``(atlas, its mesh)`` with the vertex mapping onto the mesh's
-    own vertices, or None when the host changed nothing."""
-    changed = ATLAS_REFINE(  # type: ignore[misc]
-        positions, np.asarray(vmapping), np.asarray(triangles), np.asarray(coordinates)
-    )
-    if changed is None:
-        return None
-    refined_vmapping, refined_triangles, refined_coordinates = changed
-    refined_vmapping = np.asarray(refined_vmapping, dtype=np.int64)
-    atlas = xatlas.Atlas()
-    atlas.add_mesh(
-        np.ascontiguousarray(positions[refined_vmapping], dtype=np.float32),
-        np.ascontiguousarray(refined_triangles, dtype=np.uint32),
-        uvs=np.ascontiguousarray(refined_coordinates, dtype=np.float32),
-    )
-    options = xatlas.ChartOptions()
-    options.use_input_mesh_uvs = True
+    own vertices, or None when the host changed nothing.
+
+    A host's change never costs the unwrap: if it or the second packing fails,
+    xatlas's own atlas stays (None), with a warning in the log.
+    """
     try:
+        changed = ATLAS_REFINE(  # type: ignore[misc]
+            positions, np.asarray(vmapping), np.asarray(triangles), np.asarray(coordinates)
+        )
+        if changed is None:
+            return None
+        refined_vmapping, refined_triangles, refined_coordinates = changed
+        refined_vmapping = np.asarray(refined_vmapping, dtype=np.int64)
+        atlas = xatlas.Atlas()
+        atlas.add_mesh(
+            np.ascontiguousarray(positions[refined_vmapping], dtype=np.float32),
+            np.ascontiguousarray(refined_triangles, dtype=np.uint32),
+            uvs=np.ascontiguousarray(refined_coordinates, dtype=np.float32),
+        )
+        options = xatlas.ChartOptions()
+        options.use_input_mesh_uvs = True
         atlas.generate(chart_options=options)
-    except Exception as exc:  # xatlas raises bare RuntimeErrors
-        raise UnwrapError(f"xatlas could not pack the atlas again: {exc}") from exc
+    except Exception:  # xatlas raises bare RuntimeErrors
+        logging.getLogger(__name__).warning(
+            "the host's change of the UV atlas failed; xatlas's own is kept", exc_info=True
+        )
+        return None
     packed_vmapping, packed_triangles, packed_coordinates = atlas[0]
     return atlas, (
         refined_vmapping[np.asarray(packed_vmapping, dtype=np.int64)],
