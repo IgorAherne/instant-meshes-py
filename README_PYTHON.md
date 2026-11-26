@@ -456,6 +456,12 @@ down a quad's diagonal — a face with half of itself in each chunk has no singl
 place in the atlas, and is reported unmapped rather than given one of the two
 answers.
 
+A host may change xatlas's atlas before it is laid onto the quads: set
+`uv.ATLAS_REFINE` to a callable taking `(positions, vmapping, triangles,
+coordinates)` and returning those three changed (the triangles in their order),
+or None to keep xatlas's own; xatlas then packs the atlas again from the new
+coordinates. Spellcast3D joins the small islands onto their neighbours there.
+
 `write_obj` exists because the C++ writer emits `vt` lines that none of its
 faces reference; this one writes `f v/vt` per corner, and leaves a face without
 texture indices rather than pointing it at the origin.

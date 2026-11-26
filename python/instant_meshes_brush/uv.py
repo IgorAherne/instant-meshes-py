@@ -64,6 +64,16 @@ MAX_CHART_COST = 4.0
 #: Where the slider sits until somebody moves it.
 DEFAULT_LENIENCY = 0.5
 
+#: A host's say over the atlas before it is laid onto the faces, or None to keep
+#: xatlas's own.  Called with the vertex positions and xatlas's answer --
+#: ``(positions, vmapping, triangles, coordinates)`` -- it returns those three
+#: changed, the triangles in their order, or None when it changes nothing; the
+#: atlas is then packed again by xatlas from the new coordinates.  Spellcast3D
+#: joins the small islands onto their neighbours here.
+ATLAS_REFINE: Optional[
+    Callable[..., Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]]
+] = None
+
 
 class UnwrapError(RuntimeError):
     """Raised when a layout cannot be produced from the mesh as given."""
@@ -382,6 +392,10 @@ def unwrap(
     report(_AFTER_XATLAS)
 
     vmapping, out_triangles, coordinates = atlas[0]
+    if ATLAS_REFINE is not None:
+        refined = _refined(xatlas, v, vmapping, out_triangles, coordinates)
+        if refined is not None:
+            atlas, (vmapping, out_triangles, coordinates) = refined
     corners, matched, was_cut, incomplete = _corner_indices(
         triangles,
         tri_face,
@@ -417,6 +431,43 @@ def unwrap(
         cut_chart=labels[cut],
         chart_count=chart_count,
         leniency=float(min(1.0, max(0.0, leniency))),
+    )
+
+
+def _refined(
+    xatlas: Any,
+    positions: np.ndarray,
+    vmapping: Any,
+    triangles: Any,
+    coordinates: Any,
+) -> Optional[Tuple[Any, Tuple[np.ndarray, np.ndarray, np.ndarray]]]:
+    """The host's atlas (:data:`ATLAS_REFINE`), packed again by xatlas from its
+    coordinates: ``(atlas, its mesh)`` with the vertex mapping onto the mesh's
+    own vertices, or None when the host changed nothing."""
+    changed = ATLAS_REFINE(  # type: ignore[misc]
+        positions, np.asarray(vmapping), np.asarray(triangles), np.asarray(coordinates)
+    )
+    if changed is None:
+        return None
+    refined_vmapping, refined_triangles, refined_coordinates = changed
+    refined_vmapping = np.asarray(refined_vmapping, dtype=np.int64)
+    atlas = xatlas.Atlas()
+    atlas.add_mesh(
+        np.ascontiguousarray(positions[refined_vmapping], dtype=np.float32),
+        np.ascontiguousarray(refined_triangles, dtype=np.uint32),
+        uvs=np.ascontiguousarray(refined_coordinates, dtype=np.float32),
+    )
+    options = xatlas.ChartOptions()
+    options.use_input_mesh_uvs = True
+    try:
+        atlas.generate(chart_options=options)
+    except Exception as exc:  # xatlas raises bare RuntimeErrors
+        raise UnwrapError(f"xatlas could not pack the atlas again: {exc}") from exc
+    packed_vmapping, packed_triangles, packed_coordinates = atlas[0]
+    return atlas, (
+        refined_vmapping[np.asarray(packed_vmapping, dtype=np.int64)],
+        np.asarray(packed_triangles),
+        np.asarray(packed_coordinates),
     )
 
 

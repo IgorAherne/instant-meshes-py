@@ -37,10 +37,12 @@ Plan = Callable[[np.ndarray, np.ndarray], Tuple[np.ndarray, np.ndarray, np.ndarr
 class _FakeChartOptions:
     def __init__(self) -> None:
         self.max_cost = 2.0
+        self.use_input_mesh_uvs = False
 
 
 class _FakeAtlas:
-    """Answers with whatever ``plan`` computes from the mesh it was given."""
+    """Answers with whatever ``plan`` computes from the mesh it was given (and
+    from its coordinates, when it was given some to pack again)."""
 
     def __init__(self, plan: Plan) -> None:
         self._plan = plan
@@ -50,14 +52,17 @@ class _FakeAtlas:
         self.width = 512
         self.height = 512
         self.chart_options: object = None
+        self._uvs: np.ndarray | None = None
 
-    def add_mesh(self, positions: np.ndarray, indices: np.ndarray) -> None:
+    def add_mesh(self, positions: np.ndarray, indices: np.ndarray, uvs=None) -> None:
         self._positions = np.asarray(positions)
         self._indices = np.asarray(indices)
+        self._uvs = None if uvs is None else np.asarray(uvs)
 
     def generate(self, chart_options: object = None, **_: object) -> None:
         self.chart_options = chart_options
-        self._result = self._plan(self._positions, self._indices)
+        given = () if self._uvs is None else (self._uvs,)
+        self._result = self._plan(self._positions, self._indices, *given)
 
     def __getitem__(self, index: int):
         return self._result
@@ -69,9 +74,11 @@ class _FakeXatlas:
     def __init__(self, plan: Plan) -> None:
         self._plan = plan
         self.atlas: _FakeAtlas | None = None
+        self.atlases: list = []
 
     def Atlas(self) -> _FakeAtlas:  # noqa: N802 -- mirrors xatlas's own name
         self.atlas = _FakeAtlas(self._plan)
+        self.atlases.append(self.atlas)
         return self.atlas
 
 
@@ -216,6 +223,54 @@ def test_the_leniency_reaches_xatlas(fake_xatlas, quad_grid) -> None:
     module = fake_xatlas(identity_plan)
     uv.unwrap(*quad_grid, leniency=1.0)
     assert module.atlas.chart_options.max_cost == pytest.approx(uv.MAX_CHART_COST)
+
+
+# ---------------------------------------------------------------------------
+#  The host's say over the atlas
+# ---------------------------------------------------------------------------
+
+
+def _pack_given(positions, indices, uvs=None):
+    """xatlas: charts of its own for a new mesh, the coordinates it was given
+    (moved, as a packing moves them) when asked to pack those again."""
+    if uvs is None:
+        return split_along_a_grid_line(positions, indices)
+    return np.arange(positions.shape[0], dtype=np.uint32), indices, uvs * 0.5 + 0.25
+
+
+def test_a_host_may_change_the_atlas_before_it_reaches_the_faces(
+    fake_xatlas, quad_grid, monkeypatch
+) -> None:
+    """ATLAS_REFINE gets the positions and xatlas's answer; what it returns is
+    packed again by xatlas from its coordinates, and the faces get that."""
+    vertices, faces = quad_grid
+    module = fake_xatlas(_pack_given)
+    seen = {}
+
+    def refine(positions, vmapping, triangles, coordinates):
+        seen.update(positions=positions, vmapping=vmapping, triangles=triangles)
+        return vmapping, triangles, coordinates[:, ::-1].copy()
+
+    monkeypatch.setattr(uv, "ATLAS_REFINE", refine)
+    layout = uv.unwrap(vertices, faces)
+
+    first, again = module.atlases
+    assert np.array_equal(seen["positions"], vertices)
+    assert np.array_equal(seen["vmapping"], first[0][0])
+    assert again.chart_options.use_input_mesh_uvs
+    expected = first[0][2][:, ::-1] * 0.5 + 0.25
+    expected[:, 1] = 1.0 - expected[:, 1]
+    assert np.allclose(layout.uv, expected)
+    assert layout.chart_count == 2 and layout.unmapped == 0
+
+
+def test_a_host_that_changes_nothing_costs_no_second_packing(
+    fake_xatlas, quad_grid, monkeypatch
+) -> None:
+    module = fake_xatlas(_pack_given)
+    monkeypatch.setattr(uv, "ATLAS_REFINE", lambda *_: None)
+    uv.unwrap(*quad_grid)
+    assert len(module.atlases) == 1
 
 
 # ---------------------------------------------------------------------------
